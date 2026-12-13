@@ -84,8 +84,9 @@ async def health():
         db.close()
 
     chroma_ok = False
+    chroma_chunks = 0
     try:
-        vector_store.collection.count()
+        chroma_chunks = vector_store.collection.count()
         chroma_ok = True
     except Exception:
         chroma_ok = False
@@ -93,8 +94,10 @@ async def health():
     return {
         "status": "ok",
         "chroma": chroma_ok,
+        "chroma_chunks": chroma_chunks,
         "bm25_docs": len(bm25_store.corpus),
         "sqlite": sqlite_ok,
+        "mode": "remote" if settings.use_remote_models else "local",
     }
 
 

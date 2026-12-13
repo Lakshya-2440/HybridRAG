@@ -1,6 +1,6 @@
 "use client";
 
-import { ChangeEvent, DragEvent, useState } from "react";
+import { ChangeEvent, DragEvent, FormEvent, useState } from "react";
 import { LinkIcon, UploadCloud } from "lucide-react";
 import { LoadingDots } from "./LoadingDots";
 
@@ -36,7 +36,8 @@ export function DocumentUpload({ uploadProgress, datasetBanner, onFiles, onUrl }
     void handleFiles(event.dataTransfer.files);
   }
 
-  async function submitUrl() {
+  async function submitUrl(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
     if (!url.trim()) return;
     setBusy(true);
     await onUrl(url.trim());
@@ -55,44 +56,49 @@ export function DocumentUpload({ uploadProgress, datasetBanner, onFiles, onUrl }
         }}
         onDragLeave={() => setDragging(false)}
         onDrop={onDrop}
-        className={`flex h-28 cursor-pointer flex-col items-center justify-center rounded-md border border-dashed px-3 text-center ${
-          dragging ? "border-fern bg-emerald-50" : "border-line bg-white"
+        className={`flex h-24 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-3 text-center transition-colors ${
+          dragging ? "border-accent bg-raised" : "border-control bg-surface hover:bg-raised/60"
         }`}
       >
-        <UploadCloud className="h-6 w-6 text-fern" aria-hidden />
-        <span className="mt-2 text-sm font-medium text-ink">Upload PDF, TXT, MD, HTML</span>
-        <span className="mt-1 text-xs text-stone-600">{busy ? <LoadingDots /> : "Drop files or browse"}</span>
+        <UploadCloud className="h-5 w-5 text-muted" aria-hidden />
+        <span className="mt-1.5 text-[13px] font-medium text-ink">Upload PDF, TXT, MD, or HTML</span>
+        <span className="mt-0.5 text-xs text-muted">{busy ? <LoadingDots /> : "Drop files or browse"}</span>
         <input type="file" className="hidden" accept=".pdf,.txt,.md,.html,.htm" multiple onChange={onInput} />
       </label>
 
-      <div className="flex gap-2">
+      <form onSubmit={submitUrl} className="flex gap-1.5">
         <div className="relative flex-1">
-          <LinkIcon className="pointer-events-none absolute left-2 top-2.5 h-4 w-4 text-stone-500" aria-hidden />
+          <label htmlFor="url-ingest" className="sr-only">
+            Document URL
+          </label>
+          <LinkIcon className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-muted" aria-hidden />
           <input
+            id="url-ingest"
+            type="url"
             value={url}
             onChange={(event) => setUrl(event.target.value)}
-            placeholder="https://docs.example.com/page"
-            className="h-9 w-full rounded-md border border-line bg-white pl-8 pr-2 text-sm outline-none focus:border-fern"
+            placeholder="https://fastapi.tiangolo.com/tutorial/"
+            className="h-8 w-full rounded-md border border-control bg-surface pl-8 pr-2 text-xs text-ink placeholder:text-muted outline-none focus:border-accent"
           />
         </div>
         <button
-          type="button"
-          onClick={submitUrl}
-          className="h-9 rounded-md bg-ink px-3 text-sm font-medium text-white hover:bg-black"
+          type="submit"
+          disabled={busy || !url.trim()}
+          className="h-8 shrink-0 rounded-md border border-control bg-surface px-2.5 text-xs font-medium text-ink hover:bg-raised disabled:cursor-not-allowed disabled:opacity-50"
         >
           Ingest URL
         </button>
-      </div>
+      </form>
 
       {progressValues.map(([docId, value]) => (
-        <div key={docId} className="h-2 overflow-hidden rounded-full bg-stone-200" aria-label="Upload progress">
-          <div className="h-full bg-fern transition-all" style={{ width: `${value}%` }} />
+        <div key={docId} className="h-1.5 overflow-hidden rounded-full bg-active" aria-label="Upload progress">
+          <div className="h-full bg-accent transition-[width] duration-150" style={{ width: `${value}%` }} />
         </div>
       ))}
 
       {datasetBanner && (
-        <div className="rounded-md border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
-          Generating evaluation dataset in background...
+        <div className="rounded-md border border-[#fde68a] bg-[#fffbeb] px-2.5 py-2 text-xs text-[#92400e]">
+          Document indexed. Ready for grounded search.
         </div>
       )}
     </div>

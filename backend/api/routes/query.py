@@ -54,15 +54,16 @@ def _evaluate_live_response_background(user_input: str, response: str, retrieved
 async def query_documents(payload: QueryRequest, background_tasks: BackgroundTasks) -> QueryResponse:
     try:
         result = await run_rag_chain(payload.query, payload.doc_ids)
-        eval_id = str(uuid.uuid4())
-        retrieved_contexts = [c["text"] for c in result.get("chunks_used", [])]
-        background_tasks.add_task(
-            _evaluate_live_response_background,
-            payload.query,
-            result.get("answer", ""),
-            retrieved_contexts,
-            eval_id,
-        )
+        if result.get("has_sufficient_context", True):
+            eval_id = str(uuid.uuid4())
+            retrieved_contexts = [c["text"] for c in result.get("chunks_used", [])]
+            background_tasks.add_task(
+                _evaluate_live_response_background,
+                payload.query,
+                result.get("answer", ""),
+                retrieved_contexts,
+                eval_id,
+            )
         return QueryResponse(**result)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc

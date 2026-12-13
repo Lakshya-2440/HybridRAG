@@ -118,11 +118,21 @@ class VectorStore:
         )
 
     def query(self, query_text: str, top_k: int, doc_ids: list[str] | None = None) -> list[dict]:
+        total = self.collection.count()
+        if total == 0 or top_k <= 0:
+            return []
         query_embedding = embed_texts([query_text])[0]
         where = {"doc_id": {"$in": doc_ids}} if doc_ids else None
+        n_results = min(top_k, total)
+        if where:
+            filtered = self.collection.get(where=where, include=[])
+            filtered_count = len(filtered.get("ids") or [])
+            if filtered_count == 0:
+                return []
+            n_results = min(n_results, filtered_count)
         result = self.collection.query(
             query_embeddings=[query_embedding],
-            n_results=top_k,
+            n_results=n_results,
             where=where,
             include=["documents", "metadatas", "distances"],
         )

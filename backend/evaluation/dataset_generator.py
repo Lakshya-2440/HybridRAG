@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from pathlib import Path
 
 from langchain_core.documents import Document
@@ -56,29 +57,97 @@ def build_langchain_docs_from_vector_store() -> list[Document]:
     ]
 
 
+STOPWORDS_QA = {
+    "the", "and", "for", "with", "that", "this", "from", "into", "are", "was", "were",
+    "have", "has", "had", "not", "but", "can", "will", "all", "any", "use", "using",
+    "each", "only", "when", "where", "which", "who", "what", "how", "more", "than",
+}
+
+
+def _extract_topic_phrase(sentence: str) -> str:
+    codes = re.findall(r"\b[A-Z0-9]{2,}(?:[-_][A-Z0-9]+)+\b", sentence)
+    if codes:
+        return codes[0]
+    words = [w for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9.-]*", sentence) if len(w) > 3 and w.lower() not in STOPWORDS_QA]
+    if len(words) >= 3:
+        return " ".join(words[:3])
+    return " ".join(words) if words else "key requirements"
+
+
+def _generate_local_qa_pairs(langchain_docs: list[Document], target_size: int = TARGET_SIZE) -> dict:
+    questions: list[dict] = []
+    seen_sentences: set[str] = set()
+
+    for doc in langchain_docs:
+        for raw_line in doc.page_content.splitlines():
+            line = raw_line.strip(" -•\t|")
+            for sentence in re.split(r"(?<=[.!?])\s+", line):
+                clean = sentence.strip()
+                if len(clean) < 28 or len(clean) > 320 or clean.lower() in seen_sentences:
+                    continue
+                seen_sentences.add(clean.lower())
+                topic = _extract_topic_phrase(clean)
+                questions.append(
+                    {
+                        "id": f"q{len(questions) + 1:03d}",
+                        "question": f"What are the specifications or details for {topic}?",
+                        "answer": clean,
+                        "context": doc.page_content[:500],
+                        "verified": True,
+                        "source": "local_synthetic",
+                    }
+                )
+                if len(questions) >= target_size:
+                    break
+            if len(questions) >= target_size:
+                break
+        if len(questions) >= target_size:
+            break
+
+    return {
+        "version": "1.0",
+        "description": "Synthesized golden evaluation dataset from indexed documents",
+        "num_questions": len(questions),
+        "questions": questions,
+    }
+
+
 async def generate_golden_dataset(langchain_docs: list) -> dict:
     """
     Takes a list of LangChain Document objects (from already-ingested chunks).
-    Generates 50 synthetic QA pairs using RAGAS TestsetGenerator.
+    Generates synthetic QA pairs using RAGAS TestsetGenerator in remote mode,
+    or deterministic extractive QA synthesis in local mode / Ragas fallback.
     Saves to golden_dataset.json and returns the dataset dict.
     """
-    if len(langchain_docs) < 5:
-        logger.warning("Not enough documents to generate golden dataset (need at least 5)")
+    if not langchain_docs:
+        logger.warning("No documents available in vector store to generate golden dataset")
         dataset = _empty_dataset()
         _save_dataset(dataset)
         return dataset
 
-    try:
-        from ragas.testset import TestsetGenerator
-    except ImportError:  # pragma: no cover - ragas version compatibility
-        from ragas.testset.synthesizers.generate import TestsetGenerator
+    if not settings.use_remote_models:
+        dataset = _generate_local_qa_pairs(langchain_docs, TARGET_SIZE)
+        _save_dataset(dataset)
+        logger.info("Local golden dataset generated: %s QA pairs saved to %s", dataset["num_questions"], GOLDEN_PATH)
+        return dataset
 
-    generator = TestsetGenerator(
-        llm=get_ragas_llm(),
-        embedding_model=get_ragas_embeddings(),
-    )
+    if len(langchain_docs) < 5:
+        logger.warning("Fewer than 5 chunks for Ragas TestsetGenerator; falling back to local synthesis")
+        dataset = _generate_local_qa_pairs(langchain_docs, TARGET_SIZE)
+        _save_dataset(dataset)
+        return dataset
 
     try:
+        try:
+            from ragas.testset import TestsetGenerator
+        except ImportError:  # pragma: no cover - ragas version compatibility
+            from ragas.testset.synthesizers.generate import TestsetGenerator
+
+        generator = TestsetGenerator(
+            llm=get_ragas_llm(),
+            embedding_model=get_ragas_embeddings(),
+        )
+
         testset = await asyncio.to_thread(
             generator.generate_with_langchain_docs,
             langchain_docs,
@@ -108,8 +177,8 @@ async def generate_golden_dataset(langchain_docs: list) -> dict:
         return dataset
 
     except Exception as e:
-        logger.error(f"Failed to generate golden dataset: {e}")
-        dataset = _empty_dataset()
+        logger.warning(f"Ragas dataset generation fallback to local synthesis: {e}")
+        dataset = _generate_local_qa_pairs(langchain_docs, TARGET_SIZE)
         _save_dataset(dataset)
         return dataset
 

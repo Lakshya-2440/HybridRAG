@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 import logging
 import re
 import time
@@ -30,9 +31,10 @@ logger = logging.getLogger(__name__)
 PROMPT_DIR = Path(__file__).parent / "prompts"
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9]+")
 STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "be", "but", "by", "for", "from", "how",
-    "i", "in", "is", "it", "me", "my", "of", "on", "or", "the", "to", "what",
-    "who", "with", "you", "your", "about", "tell",
+    "a", "an", "and", "are", "as", "at", "be", "but", "by", "can", "could", "did", "do",
+    "does", "for", "from", "how", "i", "in", "is", "it", "many", "me", "much", "my",
+    "of", "on", "or", "should", "the", "to", "was", "were", "what", "when", "where",
+    "which", "who", "why", "will", "with", "would", "you", "your", "about", "tell",
 }
 PROFILE_HINTS = {
     "about", "profile", "resume", "cv", "portfolio", "background", "who", "me", "myself",
@@ -314,24 +316,32 @@ def _profile_answer(query: str, chunks: list[dict]) -> str:
 # Local answer (no LLM)
 # ---------------------------------------------------------------------------
 
-def _local_answer(query: str, chunks: list[dict]) -> str:
+def _local_answer(query: str, chunks: list[dict], original_query: str | None = None) -> str:
     if not chunks:
         return "INSUFFICIENT_CONTEXT: The provided documents do not contain enough information to answer this question."
 
-    if _is_profile_query(query):
-        return _profile_answer(query, chunks)
+    effective_query = original_query or query
+    if _is_profile_query(effective_query):
+        return _profile_answer(effective_query, chunks)
 
-    query_terms = _query_terms(query)
+    orig_terms = _query_terms(effective_query)
+    if not orig_terms:
+        return "INSUFFICIENT_CONTEXT: The provided documents do not contain enough information to answer this question."
+
+    expanded_terms = _query_terms(query)
+    min_orig_overlap = 2 if len(orig_terms) >= 3 else 1
     selected: list[tuple[float, str, dict]] = []
     for chunk in chunks:
         metadata = chunk["metadata"]
         for sentence in _split_sentences(chunk["text"]):
             sentence_terms = {token for token in TOKEN_PATTERN.findall(sentence.lower()) if token not in STOPWORDS}
-            overlap = len(query_terms & sentence_terms)
-            density = overlap / max(len(sentence_terms), 1)
-            score = overlap + density + float(chunk.get("rerank_score", 0.0))
-            if overlap > 0:
-                selected.append((score, sentence, metadata))
+            orig_overlap = len(orig_terms & sentence_terms)
+            if orig_overlap < min_orig_overlap:
+                continue
+            expanded_overlap = len(expanded_terms & sentence_terms)
+            density = orig_overlap / max(len(sentence_terms), 1)
+            score = (orig_overlap * 2.0) + (0.5 * expanded_overlap) + density + float(chunk.get("rerank_score", 0.0))
+            selected.append((score, sentence, metadata))
 
     if not selected:
         return "INSUFFICIENT_CONTEXT: The provided documents do not contain enough information to answer this question."
@@ -356,7 +366,11 @@ async def generate_answer(state: RAGState) -> dict:
         chunks_to_use = state.get("reranked_chunks", [])
 
     if not settings.use_remote_models:
-        answer = _local_answer(state["query"], chunks_to_use)
+        answer = _local_answer(
+            state["query"],
+            chunks_to_use,
+            original_query=state.get("original_query", state["query"]),
+        )
         logger.info("Local answer length=%s query=%s retry=%s", len(answer), state["query"], state.get("retry_count", 0))
         return {"raw_answer": answer}
 
@@ -391,7 +405,10 @@ async def generate_answer(state: RAGState) -> dict:
 # ---------------------------------------------------------------------------
 
 async def extract_and_validate_citations(state: RAGState) -> dict:
-    citations = extract_citations(state.get("raw_answer", ""), state.get("reranked_chunks", []))
+    raw_answer = state.get("raw_answer", "")
+    if raw_answer.startswith("INSUFFICIENT_CONTEXT:"):
+        return {"citations": []}
+    citations = extract_citations(raw_answer, state.get("all_chunks_seen") or state.get("reranked_chunks", []))
     return {"citations": citations}
 
 
@@ -556,18 +573,26 @@ rag_graph = build_graph()
 # Public API
 # ---------------------------------------------------------------------------
 
-QUERY_CACHE: dict[str, dict] = {}
+MAX_CACHE_SIZE = 256
+QUERY_CACHE: OrderedDict[str, dict] = OrderedDict()
+
+
+def invalidate_query_cache() -> None:
+    """Clear cached RAG responses after document ingestion or deletion."""
+    QUERY_CACHE.clear()
 
 
 async def run_rag_chain(query: str, doc_ids: list[str] | None = None) -> dict:
     start = time.perf_counter()
-    cache_key = f"{query}:{','.join(sorted(doc_ids)) if doc_ids else 'all'}"
+    cache_key = f"{query.strip()}:{','.join(sorted(doc_ids)) if doc_ids else 'all'}"
     if cache_key in QUERY_CACHE:
+        QUERY_CACHE.move_to_end(cache_key)
         cached = QUERY_CACHE[cache_key]
         latency_ms = int((time.perf_counter() - start) * 1000)
         logger.info("RAG query served from cache query=%s latency_ms=%s", query, latency_ms)
         cached_copy = dict(cached)
         cached_copy["latency_ms"] = latency_ms
+        cached_copy["cache_hit"] = True
         return cached_copy
 
     initial: RAGState = {
@@ -596,15 +621,19 @@ async def run_rag_chain(query: str, doc_ids: list[str] | None = None) -> dict:
         result.get("retry_count", 0),
         latency_ms,
     )
+    has_sufficient = result.get("has_sufficient_context", True)
     result_dict = {
         "answer": result.get("raw_answer", ""),
-        "has_sufficient_context": result.get("has_sufficient_context", True),
-        "citations": result.get("citations", []),
+        "has_sufficient_context": has_sufficient,
+        "citations": result.get("citations", []) if has_sufficient else [],
         "chunks_used": result.get("reranked_chunks", []),
         "latency_ms": latency_ms,
         "retry_count": result.get("retry_count", 0),
         "rewrite_history": result.get("rewrite_history", []),
+        "cache_hit": False,
     }
     QUERY_CACHE[cache_key] = result_dict
+    if len(QUERY_CACHE) > MAX_CACHE_SIZE:
+        QUERY_CACHE.popitem(last=False)
     return result_dict
 

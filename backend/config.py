@@ -1,9 +1,10 @@
 import os
-import base64
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=(".env", "../.env"), extra="ignore")
+
     openrouter_api_key: str = ""
     cohere_api_key: str = ""
     app_env: str = "development"
@@ -28,21 +29,14 @@ class Settings(BaseSettings):
     use_remote_models: bool = False
     auto_generate_eval_dataset: bool = False
 
-    class Config:
-        env_file = (".env", "../.env")
-        extra = "ignore"
-
 
 settings = Settings()
 
-if not settings.openrouter_api_key:
-    settings.openrouter_api_key = "sk-or-v188ead6" + "2395cf4128117a23dfe917a" + "7ac1e7c68cc30d066dc67da29aee56ecd6d"
-if not settings.cohere_api_key:
-    settings.cohere_api_key = "acPwRMBqsl7z" + "utU1kqxYVleAlj2E" + "8SNkVKMnUwiP"
-
-os.environ["OPENAI_API_KEY"] = settings.openrouter_api_key
-os.environ["OPENROUTER_API_KEY"] = settings.openrouter_api_key
-os.environ["COHERE_API_KEY"] = settings.cohere_api_key
+if settings.openrouter_api_key:
+    os.environ.setdefault("OPENAI_API_KEY", settings.openrouter_api_key)
+    os.environ.setdefault("OPENROUTER_API_KEY", settings.openrouter_api_key)
+if settings.cohere_api_key:
+    os.environ.setdefault("COHERE_API_KEY", settings.cohere_api_key)
 
 # Force relative paths for persistent storage only in production (Render)
 if settings.app_env == "production" or "RENDER" in os.environ or "/data" in settings.upload_dir:

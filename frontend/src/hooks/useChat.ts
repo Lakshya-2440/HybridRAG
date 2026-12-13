@@ -13,6 +13,7 @@ export interface ChatMessage {
   latency_ms?: number;
   retry_count?: number;
   rewrite_history?: string[];
+  cache_hit?: boolean;
 }
 
 export function useChat() {
@@ -45,6 +46,7 @@ export function useChat() {
         latency_ms: response.latency_ms,
         retry_count: response.retry_count,
         rewrite_history: response.rewrite_history,
+        cache_hit: response.cache_hit,
       };
       setMessages((current) => [...current, assistantMessage]);
       return assistantMessage;

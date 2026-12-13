@@ -32,18 +32,23 @@ def _normalize_type(file_path: str, file_type: str) -> str:
     return ft
 
 
-def load_document(file_path: str, file_type: str, doc_id: str) -> list[dict]:
+def load_document(
+    file_path: str,
+    file_type: str,
+    doc_id: str,
+    source_name: str | None = None,
+) -> list[dict]:
     normalized_type = _normalize_type(file_path, file_type)
 
     if normalized_type == "url":
         response = requests.get(file_path, timeout=10)
         response.raise_for_status()
         text = _clean_html(response.text)
-        source = urlparse(file_path).netloc or file_path
+        source = source_name or urlparse(file_path).netloc or file_path
         return [{"text": text, "metadata": _metadata(source, 1, doc_id, "url")}]
 
     path = Path(file_path)
-    source = path.name
+    source = source_name or path.name
 
     if normalized_type == "pdf":
         pages = []

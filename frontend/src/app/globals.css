@@ -4,8 +4,21 @@
 
 :root {
   color-scheme: light;
-  background: #f7f5f1;
-  color: #1f2328;
+  --ground: #f9fbfc;
+  --surface: #ffffff;
+  --raised: #f4f6f8;
+  --active: #ebedee;
+  --border: #e8eaec;
+  --rule: #f0f1f2;
+  --control: #cdced1;
+  --text: #131416;
+  --muted: #5d5f60;
+  --accent: #1b6c80;
+  --positive: #1e7b4f;
+  --negative: #c4242a;
+  --warning: #92400e;
+  --scrollbar-thumb: #b5b9be;
+  --scrollbar-track: #f4f6f8;
 }
 
 * {
@@ -15,14 +28,19 @@
 html,
 body {
   min-height: 100%;
+  background: var(--ground);
+  color: var(--text);
 }
 
 body {
   margin: 0;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.72), rgba(247, 245, 241, 0.96)),
-    #f7f5f1;
-  color: #1f2328;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+::selection {
+  background: rgba(27, 108, 128, 0.16);
+  color: var(--text);
 }
 
 button,
@@ -31,13 +49,77 @@ input {
   font: inherit;
 }
 
-::-webkit-scrollbar {
-  width: 10px;
-  height: 10px;
+.num {
+  font-variant-numeric: tabular-nums;
 }
 
-::-webkit-scrollbar-thumb {
-  background: #c7bfb1;
-  border-radius: 999px;
-  border: 2px solid #f7f5f1;
+.scroller {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .scroller {
+    scrollbar-width: auto;
+  }
+
+  .scroller::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .scroller::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+    border: 2px solid var(--scrollbar-track);
+  }
+
+  .scroller::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+.table-wrapper {
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(560px, 72vh);
+  container-type: inline-size;
+}
+
+@container (width < 640px) {
+  .eval-table,
+  .eval-table thead,
+  .eval-table tbody,
+  .eval-table tr,
+  .eval-table th,
+  .eval-table td {
+    display: block;
+  }
+
+  .eval-table thead {
+    display: none;
+  }
+
+  .eval-table tbody tr {
+    margin-block-end: 0.75rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.5rem 0.75rem;
+  }
+
+  .eval-table td {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.25rem 0;
+    text-align: right;
+  }
+
+  .eval-table td[data-label]::before {
+    content: attr(data-label);
+    font-weight: 500;
+    color: var(--muted);
+    text-align: left;
+  }
 }

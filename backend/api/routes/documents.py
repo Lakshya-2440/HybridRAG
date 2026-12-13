@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
@@ -117,4 +118,10 @@ async def delete_document(doc_id: str, db: Session = Depends(get_db)) -> DeleteR
     db.delete(document)
     db.commit()
     bm25_store.rebuild_from_vector_store(vector_store.get_all_chunks())
+    shutil.rmtree(UPLOAD_DIR / doc_id, ignore_errors=True)
+    try:
+        from generation.chain import invalidate_query_cache
+    except ImportError:  # pragma: no cover
+        from ...generation.chain import invalidate_query_cache
+    invalidate_query_cache()
     return DeleteResponse(deleted=True)

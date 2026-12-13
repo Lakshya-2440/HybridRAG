@@ -64,3 +64,20 @@ def test_reranker_returns_top_n_sorted_by_score_descending(mock_cohere_rerank):
 
     assert len(result) == 2
     assert result[0]["rerank_score"] >= result[1]["rerank_score"]
+
+
+def test_vector_store_empty_query_and_bm25_hyphenated_ids(tmp_path, mock_openrouter_embed):
+    import retrieval.vector_store as vector_module
+    from retrieval.bm25_store import BM25Store
+
+    empty_store = vector_module.VectorStore(str(tmp_path / "empty_chroma"))
+    assert empty_store.query("anything", top_k=5) == []
+
+    bm25 = BM25Store()
+    bm25.rebuild_from_vector_store([
+        _chunk("Edge Gateway Model XR-402 handles 45,000 req/s.", "d1_1_0"),
+        _chunk("Unrelated storage retention policy.", "d2_1_0"),
+    ])
+    hits = bm25.query("XR-402", top_k=2)
+    assert hits
+    assert hits[0]["metadata"]["chunk_id"] == "d1_1_0"

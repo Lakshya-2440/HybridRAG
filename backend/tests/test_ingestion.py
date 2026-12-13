@@ -47,3 +47,11 @@ def test_full_pipeline_pdf_to_temp_chroma(tiny_pdf, tmp_path, mock_openrouter_em
     stored = store.get_all_chunks()
     assert len(stored) == len(chunks)
     assert stored[0]["metadata"]["doc_id"] == "doc-pdf"
+
+
+def test_loader_preserves_custom_source_name(tiny_pdf):
+    from ingestion.loader import load_document
+
+    pages = load_document(str(tiny_pdf), "pdf", "doc-1", source_name="my-handbook.pdf")
+
+    assert pages[0]["metadata"]["source"] == "my-handbook.pdf"

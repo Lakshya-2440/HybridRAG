@@ -54,6 +54,7 @@ class QueryResponse(BaseModel):
     latency_ms: int
     retry_count: int = 0
     rewrite_history: list[str] = []
+    cache_hit: bool = False
 
 
 class EvalRunRequest(BaseModel):
@@ -87,5 +88,7 @@ class DeleteResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     chroma: bool
+    chroma_chunks: int = 0
     bm25_docs: int
     sqlite: bool
+    mode: str = "local"

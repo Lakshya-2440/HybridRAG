@@ -96,3 +96,13 @@ async def get_eval_results(db: Session = Depends(get_db)) -> list[EvalResultResp
 async def generate_eval_dataset(background_tasks: BackgroundTasks) -> EvalGenerateResponse:
     background_tasks.add_task(_generate_dataset_background)
     return EvalGenerateResponse(status="generating")
+
+
+@router.get("/dataset")
+async def get_eval_dataset_status() -> dict:
+    dataset = load_golden_dataset()
+    return {
+        "version": dataset.get("version", "1.0"),
+        "description": dataset.get("description", ""),
+        "num_questions": dataset.get("num_questions", 0),
+    }

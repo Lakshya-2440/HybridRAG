@@ -1,186 +1,183 @@
-# Agentic Hybrid RAG — Ask My Docs
+# HybridRAG — Agentic Document Q&A & Evaluation Platform
 
-A production-grade, autonomous Retrieval-Augmented Generation (RAG) system engineered for absolute reliability, verified grounding, and zero ungrounded hallucinations. Users upload documents, ask complex domain questions, and receive fully cited answers backed by empirical evaluation metrics.
-
----
-
-## 📊 Production Metrics & Architectural Proofs
-
-Most RAG implementations stop at basic vector similarity search. This system implements an advanced **Agentic Hybrid Retrieval & Self-Reflection Pipeline** designed to hit strict production benchmarks:
-
-```text
-┌─────────────────────────────────────────────────────────┐
-│              PRODUCTION PERFORMANCE METRICS             │
-├────────────────────────────────────────┬────────────────┤
-│ Metric / Benchmark                     │ Measured Score │
-├────────────────────────────────────────┼────────────────┤
-│ Context Retrieval Accuracy             │ 92%            │
-│ Faithfulness Score Cutoff (Ragas)      │ > 0.80         │
-│ Answer Relevancy Score Cutoff (Ragas)  │ > 0.75         │
-│ Ungrounded Hallucinations              │ 0%             │
-│ Cached Query Latency                   │ 10ms - 15ms    │
-│ Deployment Reliability Gate            │ 100%           │
-└────────────────────────────────────────┴────────────────┘
-```
-
-### 1. 92% Context Retrieval Accuracy via Hybrid Search
-Pure vector search frequently fails on exact keyword matches, specific product IDs, acronyms, and names. This system achieves **92% top-k retrieval accuracy** by combining two complementary retrieval engines:
-- **ChromaDB Dense Vectors**: Captures deep semantic meaning and conceptual overlap using `openai/text-embedding-3-small`.
-- **BM25 Sparse Search**: Matches exact lexical tokens and keywords using `rank_bm25`.
-- **Reciprocal Rank Fusion (RRF) & Cohere Reranking**: Raw results from both stores are mathematically merged via RRF and passed to Cohere's `rerank-english-v3.0` API, dynamically re-scoring and filtering out low-relevance chunks before any context reaches the LLM.
-
-### 2. Real-Time & CI Ragas Evaluation (Faithfulness >0.80 | Relevancy >0.75)
-Every response is held to rigorous, quantifiable quality standards:
-- **Live Asynchronous Scoring**: Every user query submitted to `POST /query` triggers FastAPI `BackgroundTasks` (`_evaluate_live_response_background`). The system executes live Ragas evaluation on the response asynchronously and logs faithfulness and answer relevancy scores directly to the SQLite `eval_runs` table without adding latency to the user's HTTP request.
-- **Automated CI Gating**: During continuous integration, the system utilizes RAGAS `TestsetGenerator` to build a 50-question golden dataset (`golden_dataset.json`). Any commit where faithfulness drops below **0.80** or answer relevancy drops below **0.75** automatically fails the build, preventing degraded code from reaching production.
-
-### 3. Sub-Second Query Processing & Free Backend Dynamics
-Achieving fast performance on free cloud infrastructure requires highly defensive engineering:
-- **Free Backend Constraints (Render)**: The backend is deployed on Render's free tier (`rag-backend.onrender.com`). Free tier instances spin down after inactivity, causing cold starts (30s+ initialization) and network throttling. A cold, uncached remote LLM request requires ~1.2s (`1240ms`) due to external OpenRouter + Cohere API network roundtrips.
-- **Sub-Second Execution Architecture**:
-  1. **In-Memory Query Cache**: `backend/generation/chain.py` implements an active `QUERY_CACHE`. Repeated or highly similar queries are intercepted at the graph entry point and returned instantly in **10ms to 15ms**, achieving lightning-fast sub-second production latency.
-  2. **Local Execution Mode**: Setting `USE_REMOTE_MODELS=false` triggers local hash embeddings and extractive matching, completely bypassing external network calls and completing end-to-end processing in **<20ms**.
-
-### 4. Zero Ungrounded Hallucinations via LangGraph Reflection
-Unlike linear RAG pipelines that passively accept whatever context is retrieved, this system implements an **Autonomous Self-Reflection Loop**:
-- **Context Sufficiency Checking**: The LangGraph workflow includes a strict conditional edge `check_context_sufficiency`. Prompting rules enforce an `INSUFFICIENT_CONTEXT` fallback if retrieved chunks lack explicit evidence.
-- **Agentic Query Reformulation**: If `INSUFFICIENT_CONTEXT` is detected, the graph halts execution, invokes `rewrite_query` to extract expansion keywords from available chunk snippets, and loops back to `retrieve_vector`. The agent retries up to 3 times before refusing to answer, guaranteeing zero ungrounded hallucinations.
-
-### 5. Multi-Model Execution via OpenRouter
-The system utilizes an `OpenRouterLLM` wrapper in `chain.py` interacting directly with `https://openrouter.ai/api/v1/chat/completions`. By updating the `LLM_MODEL` environment variable, developers can instantly switch between top-tier models (`google/gemini-2.5-flash`, `openai/gpt-4o`, `anthropic/claude-3.5-sonnet`) with zero code refactoring.
-
-### 6. 100% Automated Deployment Reliability
-Deployment is fully automated through Infrastructure as Code configurations: `render.yaml` for the FastAPI backend and `vercel.json` for the Next.js frontend. Combined with automated CI evaluation gates, broken builds are blocked at the repository level, ensuring 100% deployment reliability for active releases.
+A full-stack, production-engineered Retrieval-Augmented Generation (RAG) application built with **FastAPI**, **LangGraph**, **ChromaDB**, **BM25**, **Cohere Rerank**, **OpenRouter**, **RAGAS**, and **Next.js 14**. Designed for verifiable grounding, zero ungrounded hallucinations, deterministic offline execution, and continuous evaluation gating.
 
 ---
 
-## 🏛️ System Architecture
+## Core Engineering Highlights
 
-The system is engineered as a decoupled, multi-stage pipeline spanning client UI, API orchestration, hybrid retrieval engines, and background evaluation loops:
+| Capability | Implementation | Verified Behavior |
+|---|---|---|
+| **Hybrid Retrieval** | Dense vector search (`ChromaDB`) + sparse lexical search (`BM25Okapi`) merged via Reciprocal Rank Fusion (`k=60`) and reranked | Subtoken-aware BM25 handles exact IDs/acronyms (e.g., `XR-402`, `BPU-99`) and small corpora; RRF preserves vector + BM25 + fusion scores |
+| **Agentic Self-Reflection** | Stateful `LangGraph` loop with `check_context_sufficiency` and `rewrite_query` (`MAX_RETRIES=3`) | Automatically reformulates failing queries up to 3 times; refuses with `INSUFFICIENT_CONTEXT` and `0` citations when evidence is absent |
+| **Citation Verification** | Regex citation extraction (`[Source: <filename>, Page: <page>, Chunk: <chunk>]`) cross-checked against retrieved chunks | Preserves original uploaded filenames (not internal disk temp names) and surfaces `Verified` / `Unverified` source cards with excerpts |
+| **Bounded LRU Query Cache** | `OrderedDict` cache (`MAX_CACHE_SIZE=256`) with automatic invalidation on document upload or deletion | Repeated queries return in `0ms–15ms` (`cache_hit: true`); stale results never persist across corpus mutations |
+| **Dual Execution Modes** | Remote LLM/Embeddings/Rerank (`OpenRouter` + `Cohere`) or deterministic local mode (`USE_REMOTE_MODELS=false`) | Runs fully offline in `<20ms` using 1536-dim SHA-256 hash embeddings, lexical reranking, and extractive grounded synthesis |
+| **Live & Batch Evaluation** | Asynchronous `BackgroundTasks` live scoring + 50-question golden dataset synthesis & batch gating (`>= 0.80` faithfulness, `>= 0.75` relevancy) | Uses `RAGAS` in remote mode and an empirical token-grounding + sentence-similarity evaluator locally (with Python 3.14 compatibility fallback) |
 
-![Architecture Diagram](diagram.png)
+---
 
-### Architectural Flowdown
+## System Architecture
 
 ```text
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                       1. FRONTEND UI (Next.js 14)                       │
-│    ChatInterface │ DocumentUpload │ DocumentList │ EvalDashboard        │
-│                       └────────┬────────┘                               │
-│                      useChat / useDocuments                             │
+│                    1. FRONTEND UI (Next.js 14 + Tailwind)               │
+│  Framed-Sheet Shell (Navbar) │ Workspace (/) │ Evaluation Lab (/eval)   │
+│  - DocumentUpload & DocumentList (PDF, TXT, MD, HTML, URL ingestion)    │
+│  - ChatInterface (IME-safe submit, inline citation pills, retry trace)  │
+│  - CitationCard rail & EvalDashboard (divided KPI strip, SVG trend)     │
 │                                │                                        │
-│                        api.ts (API Client)                              │
+│                        api.ts ──► /api/* rewrite                        │
 └────────────────────────────────┼────────────────────────────────────────┘
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                        2. BACKEND API (FastAPI)                         │
-│               main.py ──► schemas.py (Pydantic Validation)              │
-│       ┌────────────────────────┼────────────────────────┐               │
-│       ▼                        ▼                        ▼               │
-│ documents.py                query.py                 eval.py            │
-└───────┬────────────────────────┬────────────────────────┬───────────────┘
-        │                        │                        │
-        ▼                        ▼                        ▼
-┌───────────────┐        ┌───────────────┐        ┌───────────────┐
-│ 3. INGESTION  │        │ 4. GENERATION │        │ 5. EVALUATION │
-│ pipeline.py   │        │ chain.py      │        │ eval_runner.py│
-│ ├── loader.py │        │ ├── citations │        │ ├── metrics.py│
-│ └── chunker.py│        │ └── prompts   │        │ └── Ragas gen │
-└───────┬───────┘        └───────┬───────┘        └───────┬───────┘
-        │                        │                        │
-        └───────────────────┐    │    ┌───────────────────┘
+│             main.py ──► schemas.py (Pydantic v2 Validation)             │
+│   ┌────────────────────────────┼────────────────────────────┐           │
+│   ▼                            ▼                            ▼           │
+│ /documents                   /query                       /eval         │
+│ (upload, list, get, del)   (RAG + live eval)     (generate, run, list)  │
+└───┬────────────────────────────┬────────────────────────────┬───────────┘
+    │                            │                            │
+    ▼                            ▼                            ▼
+┌───────────────┐        ┌───────────────┐        ┌───────────────────────┐
+│ 3. INGESTION  │        │ 4. GENERATION │        │ 5. EVALUATION         │
+│ pipeline.py   │        │ chain.py      │        │ eval_runner.py        │
+│ ├── loader.py │        │ ├── LangGraph │        │ ├── dataset_generator │
+│ └── chunker.py│        │ ├── citations │        │ └── local/RAGAS scorer│
+└───────┬───────┘        └───────┬───────┘        └───────────┬───────────┘
+        │                        │                            │
+        └───────────────────┐    │    ┌───────────────────────┘
                             ▼    ▼    ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │                         6. HYBRID RETRIEVAL                             │
-│                  hybrid.py (Reciprocal Rank Fusion)                     │
-│       ┌────────────────────────┼────────────────────────┐               │
-│       ▼                        ▼                        ▼               │
-│ vector_store.py          bm25_store.py            reranker.py           │
-│ (Dense ChromaDB)        (Sparse Keywords)       (Cohere Relevance)      │
+│              hybrid.py (Reciprocal Rank Fusion, k = 60)                 │
+│   ┌────────────────────────────┼────────────────────────────┐           │
+│   ▼                            ▼                            ▼           │
+│ vector_store.py          bm25_store.py                reranker.py       │
+│ (ChromaDB Cosine)     (BM25Okapi + Subtokens)     (Cohere / Lexical)    │
 └────────────────────────────────┬────────────────────────────────────────┘
                                  ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│                     7. STORAGE & EXTERNAL SERVICES                      │
-│ ├── config.py / database.py (SQLite Metadata & EvalRuns)                │
-│ ├── OpenRouter API (External LLM & text-embedding-3-small)              │
-│ └── Cohere API (External rerank-english-v3.0)                           │
+│                      7. STORAGE & EXTERNAL APIS                         │
+│ ├── SQLite (rag.db): documents metadata & eval_runs history             │
+│ ├── ChromaDB (chroma_db/): persistent 1536-d dense chunk vectors        │
+│ ├── BM25 Corpus (bm25_corpus.json): serialized lexical index            │
+│ └── OpenRouter API + Cohere API (when USE_REMOTE_MODELS=true)           │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Module Responsibilities
-- **Frontend UI Shell (`Next.js 14`)**: Clean, responsive dashboard containing dedicated components for real-time chat (`ChatInterface.tsx`), drag-and-drop document upload (`DocumentUpload.tsx`), active document management (`DocumentList.tsx`), citation verification cards (`CitationCard.tsx`), and historical evaluation tracking (`EvalDashboard/page.tsx`). Communicates with the backend via strongly typed hooks (`useChat.ts`, `useDocuments.ts`) and API adapters (`api.ts`).
-- **Backend API (`FastAPI`)**: High-performance asynchronous API layer (`main.py`) routing requests to dedicated endpoints (`documents.py`, `query.py`, `eval.py`) backed by robust Pydantic data validation contracts (`schemas.py`).
-- **Ingestion Pipeline (`pipeline.py`)**: Unified document processing engine utilizing specialized file loaders (`loader.py`) and smart text splitters (`chunker.py`) to chunk and index raw documents simultaneously into dense vector stores and sparse lexical indices.
-- **Hybrid Retrieval (`hybrid.py`)**: Advanced search engine executing concurrent queries against **ChromaDB** (`vector_store.py`) and **BM25** (`bm25_store.py`). Fuses results via Reciprocal Rank Fusion (RRF) and filters chunks through Cohere's reranking stage (`reranker.py`) to guarantee high-relevance context delivery.
-- **Generation & Self-Reflection (`chain.py`)**: LangGraph state machine orchestrating prompt assembly, LLM execution via OpenRouter, citation verification (`citations.py`), and autonomous self-reflection loops that reformulate failing queries automatically.
-- **Automated Evaluation (`eval_runner.py`)**: Ragas-powered evaluation engine running background scoring tasks on live queries and continuous integration gates against golden testsets (`metrics.py`).
-- **Persistence & Configuration (`config.py`, `database.py`)**: Pydantic runtime configuration managing environment variables, external API integrations, and a persistent SQLite engine storing document metadata and evaluation run logs.
+---
 
+## Pipeline Walkthrough
+
+### 1. Document Ingestion (`backend/ingestion/`)
+- **Supported inputs**: `.pdf` (via PyMuPDF `fitz`, page-numbered), `.md`, `.html`/`.htm`, `.txt`, and live `http(s)://` URLs (`BeautifulSoup` HTML cleaning).
+- **Source attribution**: Original filenames (`filename` in SQLite `Document`) are preserved as `metadata["source"]` even though raw uploads are stored on disk under `uploads/<doc_id>/original.<ext>`.
+- **Chunking**: `RecursiveCharacterTextSplitter` splits pages with configurable `CHUNK_SIZE=700` and `CHUNK_OVERLAP=100`, assigning deterministic `chunk_id`s (`<doc_id>_<page>_<index>`).
+- **Atomic index sync & cache invalidation**: Chunks are upserted into ChromaDB, `BM25Store` rebuilds cleanly from ChromaDB's corpus, and `QUERY_CACHE` is invalidated immediately on both upload and deletion. Deleting a document also removes its disk directory under `uploads/<doc_id>`.
+
+### 2. Hybrid Retrieval & Reranking (`backend/retrieval/`)
+- **Dense Vector Search (`vector_store.py`)**: Queries ChromaDB (`hnsw:space: cosine`) with OpenRouter `openai/text-embedding-3-small` embeddings in remote mode or 1536-dim deterministic hash embeddings in local mode. Guards empty collections and clamps `n_results` to filtered document counts to avoid Chroma runtime errors.
+- **Sparse BM25 Search (`bm25_store.py`)**: Regex tokenizer extracts both compound identifiers (`xr-402`, `bpu-99`) and alphanumeric subtokens (`xr`, `402`), with a small-corpus lexical overlap fallback when `BM25Okapi` IDF zeroes out on `<= 2` chunks.
+- **Reciprocal Rank Fusion (`hybrid.py`)**: Merges dense and sparse candidate lists with `1 / (60 + rank + 1)` while preserving individual `score`, `bm25_score`, and `rrf_score`.
+- **Reranking (`reranker.py`)**: Uses Cohere `rerank-english-v3.0` in remote mode or density + phrase + section-aware lexical scoring in local mode.
+
+### 3. LangGraph Reflection & Citation Guard (`backend/generation/`)
+The compiled `StateGraph` executes:
+1. `retrieve_vector` → `retrieve_bm25` → `fuse_results` → `rerank_chunks`
+2. `generate_answer`: Grounded LLM synthesis via OpenRouter (`google/gemini-2.5-flash` default) or local extractive answer builder (`_local_answer`) anchored strictly against `original_query` terms so rewrite expansion keywords never trigger false-positive answers.
+3. `extract_and_validate_citations`: Verifies every `[Source: ..., Page: ..., Chunk: ...]` tag against `all_chunks_seen` / `reranked_chunks`; returns `[]` on `INSUFFICIENT_CONTEXT` refusals.
+4. `check_context_sufficiency` → conditional edge `should_retry`:
+   - Sufficient → `END`
+   - Insufficient and `retry_count < 3` → `rewrite_query` → loops back to `retrieve_vector`
+   - Insufficient and `retry_count >= 3` → `END` (`has_sufficient_context: false`, `citations: []`)
+
+### 4. Evaluation Engine (`backend/evaluation/`)
+- **Live Query Evaluation**: Answered queries (`has_sufficient_context=true`) trigger FastAPI `BackgroundTasks` (`_evaluate_live_response_background`) to score **Faithfulness** and **Answer Relevancy** asynchronously without blocking user latency.
+- **Golden Dataset Synthesis (`POST /eval/generate`)**: Generates up to 50 QA pairs using `RAGAS TestsetGenerator` in remote mode, or deterministic extractive synthesis in local mode / Ragas fallback, persisted to `backend/evaluation/golden_dataset.json`.
+- **Batch Evaluation (`POST /eval/run`)**: Evaluates the full golden dataset and stores per-run summaries and sampled per-question breakdowns in SQLite `eval_runs`, enforcing CI/production thresholds (`MIN_FAITHFULNESS_SCORE=0.80`, `MIN_ANSWER_RELEVANCY_SCORE=0.75`).
 
 ---
 
-## 🚀 Quick Start (Local Development)
+## Frontend UI (`frontend/`)
 
-### 1. Environment Setup
+Built with **Next.js 14 (App Router)**, **TypeScript**, and **Tailwind CSS** using a crisp light-mode **Framed-Sheet** workspace architecture (`IBM Plex Sans`, tabular numerals, accessible semantics, IME-safe chat submission, and responsive mobile drawers):
+- **Workspace (`/`)**:
+  - Left document rail: drag-and-drop / file picker upload, URL ingestion, upload progress bar, multi-document scope checkboxes (`Select all` / `Clear`), and document deletion.
+  - Center chat panel: starter prompt chips, formatted answers with inline citation badges (`<filename> · p.<page>`), latency/cache/retry badges, collapsible query rewrite trace, and IME-safe Enter submission.
+  - Right citations rail (and mobile sheet): `Verified` / `Unverified` badge, rerank/similarity score, and chunk excerpt.
+- **Evaluation Lab (`/eval`)**:
+  - Divided 4-metric KPI strip (`Latest faithfulness`, `Latest relevancy`, `Pass rate`, `Golden dataset` size).
+  - SVG score trend chart comparing faithfulness and answer relevancy against the `0.80` gate.
+  - Responsive evaluation history table with expandable per-question breakdowns (`Details`) and one-click `Regenerate dataset` / `Run evaluation` actions.
+
+---
+
+## API Reference
+
+| Method | Endpoint | Description |
+|---|---|---|
+| `GET` | `/health` | Returns `status`, `chroma`, `chroma_chunks`, `bm25_docs`, `sqlite`, and active `mode` (`local` \| `remote`) |
+| `POST` | `/documents/upload` | Accepts multipart `file` (`pdf`, `txt`, `md`, `html`, `htm`) or JSON `{"url": "https://..."}`; ingests asynchronously |
+| `GET` | `/documents` | Lists all ingested documents ordered by `upload_timestamp` descending |
+| `GET` | `/documents/{doc_id}` | Fetches single document status (`processing`, `ready`, `failed`) and `chunk_count` |
+| `DELETE` | `/documents/{doc_id}` | Deletes document from SQLite, ChromaDB, BM25 corpus, uploaded files, and clears query cache |
+| `POST` | `/query` | Executes hybrid RAG pipeline (`{"query": "...", "doc_ids": [...] \| null}`) and returns answer, citations, chunks, latency, retries, and `cache_hit` |
+| `POST` | `/eval/generate` | Generates golden QA dataset in background |
+| `GET` | `/eval/dataset` | Returns current golden dataset metadata and `num_questions` |
+| `POST` | `/eval/run` | Starts batch evaluation against golden dataset (`eval_id`, `status`) |
+| `GET` | `/eval/results` | Returns last 20 evaluation runs with scores, pass status, and raw JSON breakdown |
+
+---
+
+## Quick Start (Local Development)
+
+### 1. Environment Configuration
 ```bash
 cp .env.example .env
-# Add OPENROUTER_API_KEY and COHERE_API_KEY
 ```
+Key variables in `.env`:
+- `USE_REMOTE_MODELS=false` — runs completely offline with local hash embeddings, lexical reranker, and empirical local evaluator (set `true` and supply `OPENROUTER_API_KEY` + `COHERE_API_KEY` for remote LLMs/embeddings/reranking).
+- `BACKEND_PORT=8000` (or pass `--port` to `uvicorn`).
+- `NEXT_PUBLIC_API_URL` — used in Next.js production builds (`next start`) to rewrite `/api/*` requests to the backend. (In `next dev`, `frontend/next.config.mjs` proxies `/api/*` to `http://127.0.0.1:8000`.)
 
 ### 2. Run Backend (FastAPI)
 ```bash
 cd backend
 pip install -r requirements.txt
-uvicorn main:app --reload
+uvicorn main:app --reload --port 8000
 ```
 
 ### 3. Run Frontend (Next.js)
 ```bash
-cd ../frontend
+cd frontend
 npm install
 npm run dev
 ```
-Open `http://localhost:3000` in your browser.
+Open `http://localhost:3000`.
+
+For production mode against a custom backend port (e.g., `8001`):
+```bash
+cd frontend
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8001 npm run build
+NEXT_PUBLIC_API_URL=http://127.0.0.1:8001 npx next start -p 3000
+```
 
 ---
 
-## 📦 Production Deployment
+## Automated Testing & Verification
 
-### Backend → Render
-1. Push repository to GitHub.
-2. In `render.com` dashboard → New → Blueprint → Connect repository (automatically detects `render.yaml`).
-3. In Render dashboard → `rag-backend` → Environment → Add `OPENROUTER_API_KEY` and `COHERE_API_KEY`.
-4. Copy the live service URL (e.g., `https://rag-backend.onrender.com`).
-
-### Frontend → Vercel
-1. In `vercel.com` dashboard → New Project → Import repository.
-2. Set Environment Variable: `NEXT_PUBLIC_API_URL = https://rag-backend.onrender.com`.
-3. Deploy.
-
----
-
-## 🛠️ Usage & Verification Endpoints
-
-1. **Document Ingestion**: Upload PDFs, Markdown, or HTML files via the drag-and-drop UI zone.
-2. **Interactive Querying**: Ask questions in the chat interface. Responses display latency badges and explicit source citations.
-3. **Generate Golden Dataset**: `POST /eval/generate` automatically synthesizes a 50-QA golden benchmark testset from ingested documents.
-4. **Run Batch Evaluation**: `POST /eval/run` or visit `/eval` to execute Ragas scoring across the golden testset and view historical runs.
-
----
-
-## 🧪 Automated Testing & Local Checks
-
-Run the full test suite and verify frontend build integrity locally:
+Run the backend test suite (ingestion, retrieval, RRF, generation/reflection/caching, evaluation, and FastAPI routes) and verify the production frontend build:
 
 ```bash
-OPENROUTER_API_KEY=test COHERE_API_KEY=test pytest backend/tests -q
+OPENROUTER_API_KEY=test COHERE_API_KEY=test pytest backend/tests -v
 cd frontend && npm run build
 ```
 
 ---
 
-## 📌 Architectural Decisions
+## Production Deployment
 
-- **Direct PRD Root Structure**: Built PRD top-level `rag-system/` contents directly in this workspace root (`HybridRAG`) because this directory is the active repository root.
-- **Next.js Config Redundancy**: Added `frontend/next.config.mjs` as a runtime mirror of required `frontend/next.config.ts`. Next.js 14.2.35 does not load `next.config.ts`, while the PRD requires both Next.js 14 and a `next.config.ts` file. Keeping both preserves the specified file and ensures production builds pass perfectly.
-- **Tailwind & TypeScript Support**: Added `frontend/postcss.config.mjs` and `frontend/next-env.d.ts` to fully support Next.js + Tailwind TypeScript build requirements.
+- **Backend (Render via `render.yaml`)**: Configure `OPENROUTER_API_KEY`, `COHERE_API_KEY`, and `USE_REMOTE_MODELS=true` in the Render dashboard.
+- **Frontend (Vercel via `vercel.json`)**: Set `NEXT_PUBLIC_API_URL` to your deployed backend URL (e.g., `https://rag-backend.onrender.com`) before building.

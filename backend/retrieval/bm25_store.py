@@ -1,10 +1,25 @@
 import json
+import re
 from rank_bm25 import BM25Okapi
 
 try:
     from config import settings
 except ImportError:  # pragma: no cover
     from ..config import settings
+
+TOKEN_PATTERN = re.compile(r"[a-z0-9]+(?:[-_.][a-z0-9]+)*")
+SUBTOKEN_PATTERN = re.compile(r"[a-z0-9]+")
+
+
+def _tokenize(text: str) -> list[str]:
+    lowered = text.lower()
+    tokens: list[str] = []
+    for tok in TOKEN_PATTERN.findall(lowered):
+        tokens.append(tok)
+        parts = SUBTOKEN_PATTERN.findall(tok)
+        if len(parts) > 1:
+            tokens.extend(parts)
+    return tokens
 
 
 class BM25Store:
@@ -23,8 +38,10 @@ class BM25Store:
 
     def _build_index(self):
         if self.corpus:
-            tokenized = [doc["text"].lower().split() for doc in self.corpus]
+            tokenized = [_tokenize(doc["text"]) for doc in self.corpus]
             self.index = BM25Okapi(tokenized)
+        else:
+            self.index = None
 
     def rebuild_from_vector_store(self, chunks: list[dict]):
         self.corpus = chunks
@@ -33,15 +50,26 @@ class BM25Store:
             json.dump(self.corpus, f)
 
     def query(self, query_text: str, top_k: int) -> list[dict]:
-        if not self.index or not self.corpus:
+        if not self.index or not self.corpus or top_k <= 0:
             return []
-        tokens = query_text.lower().split()
+        tokens = _tokenize(query_text)
+        if not tokens:
+            return []
         scores = self.index.get_scores(tokens)
-        top_indices = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:top_k]
-        return [
-            {**self.corpus[i], "bm25_score": float(scores[i])}
-            for i in top_indices if scores[i] > 0
-        ]
+        query_set = set(tokens)
+        scored: list[tuple[float, dict]] = []
+        for i, doc in enumerate(self.corpus):
+            score = float(scores[i])
+            if score <= 0:
+                # BM25Okapi IDF is 0 when df == N/2 (common in 2-chunk corpora); fall back to term overlap
+                doc_tokens = set(_tokenize(doc["text"]))
+                overlap = len(query_set & doc_tokens)
+                if overlap > 0:
+                    score = float(overlap) * 0.1
+            if score > 0:
+                scored.append((score, doc))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [{**doc, "bm25_score": score} for score, doc in scored[:top_k]]
 
 
 bm25_store = BM25Store()

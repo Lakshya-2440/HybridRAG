@@ -34,6 +34,22 @@ export interface QueryResponse {
   latency_ms: number;
   retry_count: number;
   rewrite_history: string[];
+  cache_hit?: boolean;
+}
+
+export interface HealthStatus {
+  status: string;
+  chroma: boolean;
+  chroma_chunks?: number;
+  bm25_docs: number;
+  sqlite: boolean;
+  mode?: string;
+}
+
+export interface EvalDatasetStatus {
+  version: string;
+  description: string;
+  num_questions: number;
 }
 
 export interface EvalRun {
@@ -115,4 +131,12 @@ export async function getEvalResults(): Promise<EvalRun[]> {
 
 export async function regenerateDataset(): Promise<{ status: string }> {
   return request("/eval/generate", { method: "POST" });
+}
+
+export async function getEvalDatasetStatus(): Promise<EvalDatasetStatus> {
+  return request("/eval/dataset");
+}
+
+export async function getHealth(): Promise<HealthStatus> {
+  return request("/health");
 }
